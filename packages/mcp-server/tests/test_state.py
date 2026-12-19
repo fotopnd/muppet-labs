@@ -103,3 +103,34 @@ def test_missing_state_file_returns_error(workspace) -> None:
         type="decision", date_str="2026-06-12", content="x", reason="y"
     )
     assert result.startswith("ERROR:")
+
+
+@pytest.mark.parametrize(
+    "header", ["## Active Project\n", "## Active Project: old-name\n"]
+)
+def test_update_active_project_swaps_only_status(workspace, header) -> None:
+    _, state_path = workspace
+    state_path.write_text(
+        _base_state()
+        .replace("## Active Project\n", header)
+        .replace(
+            "**Status:** IN PROGRESS",
+            "**Status:** IN PROGRESS\n**START HERE:** keep me",
+        )
+    )
+    from muppet_mcp.tools.state import update_agent_state
+
+    result = update_agent_state(
+        type="active_project",
+        date_str="",
+        content="",
+        project_name="new-name",
+        status=r"step 63 \1 next",
+    )
+    assert result.startswith("✓")
+    text = state_path.read_text()
+    assert "## Active Project: new-name\n" in text
+    assert r"**Status:** step 63 \1 next" in text
+    assert "IN PROGRESS" not in text
+    assert "**Name:** my-project" in text and "**START HERE:** keep me" in text
+    assert "## Last Session Summary" in text

@@ -18,14 +18,13 @@ def update_agent_state(
     stopped_at: str = "",
     project_name: str = "",
     status: str = "",
-    sequence_position: str = "",
 ) -> str:
     """
     Validated write to _config/project-state.md.
 
     type="decision":         date_str + content (decision text) + reason required.
     type="session_summary":  date_str + content (summary text) + stopped_at required.
-    type="active_project":   project_name + status + sequence_position required.
+    type="active_project":   project_name + status required; swaps only the Status line.
     """
     if not STATE_PATH.exists():
         return f"ERROR: project-state.md not found at {STATE_PATH}"
@@ -43,9 +42,9 @@ def update_agent_state(
         updated = _prepend_session_summary(text, date_str, content, stopped_at)
 
     elif type == "active_project":
-        if not project_name or not status or not sequence_position:
-            return "ERROR: active_project requires project_name, status, and sequence_position."
-        updated = _update_active_project(text, project_name, status, sequence_position)
+        if not project_name or not status:
+            return "ERROR: active_project requires project_name and status."
+        updated = _update_active_project(text, project_name, status)
 
     else:
         return f"ERROR: Unknown type '{type}'. Must be decision, session_summary, or active_project."
@@ -87,16 +86,23 @@ def _prepend_session_summary(
     return text[:after_header] + new_block + text[after_header:]
 
 
-def _update_active_project(
-    text: str, project_name: str, status: str, sequence_position: str
-) -> str:
-    # Replace everything between ## Active Project and the next --- separator
-    pattern = r"(## Active Project\n)(.*?)(\n---)"
-    replacement = (
-        f"\\1\n**Name:** {project_name}\n"
-        f"**Status:** {status}\n"
-        f"**Sequence position:** {sequence_position}\n"
-        "\\3"
+def _update_active_project(text: str, project_name: str, status: str) -> str:
+    # The rest of the block is hand-written orientation, so only the header and Status line move
+    block = re.search(
+        r"^## Active Project[^\n]*\n(.*?)\n---", text, flags=re.DOTALL | re.MULTILINE
     )
-    updated = re.sub(pattern, replacement, text, count=1, flags=re.DOTALL)
-    return updated
+    if not block or "**Status:**" not in block.group(1):
+        return text
+    body = re.sub(
+        r"^\*\*Status:\*\*.*$",
+        lambda _: f"**Status:** {status}",
+        block.group(1),
+        count=1,
+        flags=re.MULTILINE,
+    )
+    return (
+        text[: block.start()]
+        + f"## Active Project: {project_name}\n"
+        + body
+        + text[block.end(1) :]
+    )

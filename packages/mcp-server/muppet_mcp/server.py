@@ -13,7 +13,8 @@ mcp = FastMCP(
         "Use load_role_context before executing any role. "
         "Use transition_role to hand off between roles — it archives the current output atomically. "
         "Use update_agent_state to write decisions or session summaries to project-state.md. "
-        "Use read_monorepo_file for any file read; use atomic_write_feature for multi-file writes."
+        "Use plain file tools for ordinary reads and writes; use read_monorepo_file and "
+        "atomic_write_feature only for a genuinely atomic multi-file write."
     ),
 )
 
