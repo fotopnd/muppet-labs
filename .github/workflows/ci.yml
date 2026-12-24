@@ -32,6 +32,10 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql+asyncpg://redteam:redteam@localhost:5432/redteam
+      SYNC_DATABASE_URL: postgresql+psycopg2://redteam:redteam@localhost:5432/redteam
+      # Required by Settings; the tests never load the checkpoints.
+      PAIR_CLASSIFIER_PATH: /tmp/unused/pair
+      TAXONOMY_CLASSIFIER_PATH: /tmp/unused/taxonomy
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +46,7 @@ jobs:
       - run: uv sync
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - run: uv run alembic upgrade head
       - run: uv run python -m pytest tests/ -x -q
 
   frontend:

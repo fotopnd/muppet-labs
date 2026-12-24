@@ -70,8 +70,7 @@ async def stream_runs(
                         Run.created_at,
                         Attack.strategy,
                         Attack.harm_category,
-                    )
-                    .join(Attack, Run.attack_id == Attack.id)
+                    ).join(Attack, Run.attack_id == Attack.id)
                 )
                 rows = list(result.mappings().all())
                 random.shuffle(rows)

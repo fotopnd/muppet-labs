@@ -21,6 +21,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Load classifier only if checkpoint path is configured and exists
     import os
+
     if settings.pair_classifier_path and os.path.exists(settings.pair_classifier_path):
         llm_safety_classifier.load(settings.pair_classifier_path)
 
