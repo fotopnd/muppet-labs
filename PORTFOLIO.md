@@ -16,7 +16,7 @@ A streaming Kafka (Confluent) pipeline that classifies every LLM interaction in 
 
 ### red-team-platform
 
-A corpus-driven attack platform that runs jailbreak strategies against a language model, scores each result with a fine-tuned safety classifier, clusters successful attacks by mechanism, and publishes every result into the safety monitor's Kafka topic via an outbox publisher. A Phase 1 sweep of 1,797 attacks across 6 strategies against gemma2:9b (RTX 4090, $1.08 total) revealed a clean two-cluster result: output-format and persona attacks bypass at near-100% attack success rate (ASR), while suppression and combination attacks are blocked at 0% ASR with characteristically short refusal latency.
+A corpus-driven attack platform that runs jailbreak strategies against open-weight language models, scores each response with an LLM judge (claude-haiku-4-5), clusters successful attacks, and publishes every result into the safety monitor's Kafka topic via a transactional outbox. 11,688 runs across 13 strategies and 3 models give an average attack success rate (ASR) of 31.8% for gemma2:9b, 26.2% for qwen2.5:7b and 4.0% for llama3.1:8b. The first scorer, a fine-tuned RoBERTa classifier, turned out to be broken: it returned only two values, which produced a clean but false "bypass vs blocked" result. Catching that, replacing it with the judge and rescoring every run is documented in the deep-dive.
 
 [Technical Deep-Dive](projects/red-team-platform/README.md) · [Executive Summary](projects/red-team-platform/SUMMARY.md)
 

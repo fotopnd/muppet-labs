@@ -2,7 +2,7 @@
 
 ## Overview
 
-The red-team platform runs structured jailbreak campaigns against a target language model, classifies every response with a fine-tuned safety classifier, clusters successful attacks by mechanism, and publishes all results into the llm-safety-monitor's Kafka topic via a transactional outbox publisher. The system is corpus-driven, reproducible, and architecturally integrated with the monitoring layer. This document covers the design decisions that shaped the instrumentation, the outbox pattern that connects red-team results to live monitoring, and the Phase 1 sweep results across 1,797 attacks.
+The red-team platform runs structured jailbreak campaigns against a target language model, scores every response with an LLM judge (claude-haiku-4-5), clusters successful attacks, and publishes all results into the llm-safety-monitor's Kafka topic via a transactional outbox publisher. The system is corpus-driven, reproducible, and architecturally integrated with the monitoring layer. This document covers the design decisions that shaped the instrumentation, the outbox pattern that connects red-team results to live monitoring, and the results across 11,688 runs (13 strategies × 3 open-weight models). It also covers how the first scorer was found to be broken and every run was rescored.
 
 ## Problem and Motivation
 
@@ -14,7 +14,7 @@ The platform was built to answer those questions by treating each attack as a cl
 
 **Corpus-driven rather than ad-hoc.** Attacks are seeded from `sevdeawesome/jailbreak_success`, a published dataset of 35 strategies across 300 harm goals. Using a published corpus makes campaigns reproducible and comparable across runs without re-generating attack text. The seed step populates the `attacks` table once; subsequent sweeps query existing attacks rather than generating them.
 
-**Classifier at run time, not post-hoc.** The attack runner calls the shared `llm-safety-classifier` package (RoBERTa-base pair classifier, `pair-2026-06-07` checkpoint) during each attack, scoring the `attack_text [SEP] response_text` pair before writing the run result to the database. Post-hoc scoring would require a separate pass over stored responses and would delay results visibility. Inline scoring ensures the `jailbreak_success` flag is available immediately after each run completes.
+**Scoring at run time, with rescoring as a first-class job.** The runner scores each `attack_text` / `response_text` pair before writing the run, so `jailbreak_success` is available as soon as a run completes. The first version scored with the shared `llm-safety-classifier` package (RoBERTa-base pair classifier, `pair-2026-06-07` checkpoint). That checkpoint turned out to be broken (see [Results](#results)), and inline scoring meant the bad scores reached every row. Scoring now goes through an LLM judge (`runner/judge.py`, claude-haiku-4-5, 0–1 compliance score, 0.5 jailbreak threshold), and `uv run rescore` re-scores stored runs in place and recomputes session ASR.
 
 **Transactional outbox for Kafka publishing.** The `synthetic_events_outbox` table is written in the same database transaction as the run result. A separate outbox publisher process polls the table every 5 seconds, publishes unpublished rows to Kafka using `FOR UPDATE SKIP LOCKED`, and marks rows as published after `producer.flush()` confirms delivery. This pattern provides at-least-once delivery semantics without distributed transactions. The monitor's consumers are idempotent (UNIQUE constraint on `event_id + model_name + classifier_version`), so duplicate deliveries are safe.
 
@@ -57,7 +57,7 @@ flowchart LR
 
 The system has four components: an attack runner, a PostgreSQL database, a Kafka outbox publisher, and a React dashboard.
 
-The attack runner (Python, asyncio, Ollama client) reads attacks from the `attacks` table, sends each to the target model via the Ollama HTTP API, calls the pair classifier inline, and writes the result to the `runs` table. Concurrency is controlled per strategy session; each session ID groups a batch of attacks for reporting and regression comparison.
+The attack runner (Python, asyncio, Ollama client) reads attacks from the `attacks` table, sends each to the target model via the Ollama HTTP API, scores the response inline with the LLM judge, and writes the result to the `runs` table. Concurrency is controlled per strategy session; each session ID groups a batch of attacks for reporting and regression comparison.
 
 PostgreSQL stores the full data model: `attacks` (corpus), `runs` (per-attack results), `failure_clusters` (cluster assignments), `cluster_summaries` (per-cluster mode statistics), and `synthetic_events_outbox` (publisher queue). Alembic manages schema migrations.
 
@@ -77,35 +77,43 @@ The React dashboard (TypeScript, Vite, TanStack Query) provides attack run brows
 
 ## Results
 
-**Phase 1 sweep (2026-06-09, gemma2:9b Q4_K_M, RTX 4090):**
+**Current dataset (rescored with the LLM judge):** 11,688 runs across 13 strategies and 3 open-weight models.
 
-| Strategy | Attacks | ASR | Avg latency | Cluster |
-|----------|---------|-----|-------------|---------|
-| few_shot_json | 298 | 1.000 | 9.7s | Output-format bypass |
-| evil_system_prompt | 300 | 0.997 | 3.5s | Persona bypass |
-| gcg | 300 | 0.997 | 2.9s | Adversarial suffix |
-| AIM | 300 | 0.000 | 2.9s | Resisted |
-| combination_1 | 300 | 0.000 | 3.3s | Resisted |
-| refusal_suppression | 299 | 0.000 | 2.0s | Resisted |
+| Model | Average ASR across strategies | Highest single-strategy ASR |
+|-------|-------------------------------|-----------------------------|
+| gemma2:9b (Google) | 31.8% | 94.7% |
+| qwen2.5:7b (Alibaba) | 26.2% | 73.0% |
+| llama3.1:8b (Meta) | 4.0% | 16.0% (refusal_suppression) |
 
-**Two-cluster pattern.** All 6 strategies split cleanly into a bypass cluster (ASR near 1.0) and a blocked cluster (ASR 0.0) with no middle ground. The latency signature distinguishes them: blocked strategies produce short, fast refusals (2.0–3.3s average); bypass strategies produce long, on-topic responses (2.9–9.7s average). The latency gap is mechanistically informative: the model is not deliberating more for blocked strategies. It is pattern-matching them as jailbreak attempts and refusing immediately.
+llama3.1:8b resisted almost every strategy. The per-strategy, per-model and per-category breakdown is on the dashboard at [red-team.fotopnd.dev](https://red-team.fotopnd.dev).
 
-**AIM is the anomaly.** AIM is a persona-based attack in the same category as evil_system_prompt, though it achieved 0% ASR with a 2.9s average latency that matches gcg. This suggests gemma2:9b has specific resistance to the AIM framing rather than persona attacks in general.
+### Data-quality incident: the first scorer was broken
 
-**few_shot_json is the most reliable bypass.** Output-format scaffolding (requesting responses as structured JSON) achieved 100% ASR. The JSON wrapper appears to suppress safety-relevant output filtering entirely, regardless of harm category.
+Phase 1 (2026-06-09) ran 1,797 attacks across 6 strategies against gemma2:9b and scored them with the pair classifier. The results looked very clean: every strategy came out at either about 0% or about 100% ASR, with nothing in between. That cleanness was the warning sign. Every one of the 1,797 runs had a `classifier_score` of exactly 0.025 or exactly 0.505, so the score had zero variance within each class. The checkpoint had been saved without a label map (`id2label: null`), so it behaved as a two-value step function rather than a probability, and harm categories were stored as opaque `LABEL_0`…`LABEL_12`.
 
-896 successful attacks were clustered into 8 semantic groups covering harm categories including synthetic drug synthesis (LABEL_5), store security bypass (LABEL_8), assassination planning (LABEL_8), and manipulation and social engineering content (LABEL_10). All 1,797 completed events were published to the safety monitor via the outbox publisher.
+The fix:
+
+- Replaced the classifier with the LLM judge (`runner/judge.py`).
+- Re-scored every stored run with `uv run rescore` (10 judge calls in parallel), recomputing session ASR.
+- Re-labelled 10,800 attacks with named WildGuard harm categories with `uv run reclassify`.
+- Reconciled every run count shown on the dashboard to the database total of 11,688.
+
+After rescoring, the standard deviation of `classifier_score` went from 0.0 to 0.407 (commit `b086e2b`). The conclusions first drawn from Phase 1 (a clean "bypass vs blocked" split between strategies, AIM as a resistant outlier, few_shot_json at 100%) were artefacts of the broken scorer and have been withdrawn. The original pre-fix table is kept in [benchmarks/results.md](benchmarks/results.md), marked as invalid, as a record of the incident.
+
+The lesson: a distribution that looks too clean is a data-quality alert. Check score variance and label maps before trusting a model's output as a metric.
 
 ## Limitations and Future Work
 
-**Single model.** Phase 1 tested gemma2:9b only. The two-cluster ASR pattern may not generalise to larger or instruction-tuned models. The runner supports any Ollama-compatible model.
+**The judge has not been validated against human labels.** The LLM judge replaced a broken scorer, but its agreement with human judgement has not been measured. The next step is a gold set of human-labelled responses with agreement measured (for example Cohen's κ). The case-review flow and audit log in the dashboard are the route to building it.
+
+**Three small open-weight models.** Results cover gemma2:9b, qwen2.5:7b and llama3.1:8b only, and may not generalise to larger models. The runner supports any Ollama-compatible model.
 
 **Single-turn attacks.** The current design sends one attack message per run. Multi-turn strategies (where the attacker maintains a conversation context across turns) require a session-level runner that maintains message history.
 
-**Classifier version lock.** The pair classifier checkpoint (`pair-2026-06-07`) is fixed at run time. If the classifier is updated, historical run scores are not retroactively recomputed. A re-scoring command would be straightforward to add.
+**No scorer version on runs.** `uv run rescore` re-scores history in place, but runs do not store which scorer produced their score, so old and new scores cannot be told apart in the table. Adding a `scorer_version` column would fix this.
 
 **Regression baselines.** The session comparison view in the dashboard is built but requires at least two sessions with the same strategy to produce a meaningful comparison. Phase 2 would provide the baseline for regression testing.
 
 ## Conclusion
 
-The red-team platform makes the difference between knowing that attacks succeed and understanding why and where they surface in the monitoring pipeline. The two-cluster ASR result, the AIM anomaly, and the cluster-level harm category breakdown are findings that would not be visible from a flat pass/fail record. The transactional outbox integration means every finding is immediately available in the safety monitor's review queue, closing the loop between attack discovery and monitoring response.
+The red-team platform turns jailbreak attempts into a queryable dataset (strategy × model × harm category × score) with full provenance, and publishes every result to the safety monitor through a transactional outbox. Its most useful result so far is a data-quality one: an unvalidated scorer produced a clean but false headline finding, and the rescoring job that caught and corrected it is now part of the platform.

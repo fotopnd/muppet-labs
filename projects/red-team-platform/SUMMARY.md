@@ -6,13 +6,13 @@ Running jailbreak attacks against a language model is straightforward. Understan
 
 ## What Was Built
 
-A platform that runs structured attack campaigns against a language model, scores every response with a safety classifier, clusters successful attacks by mechanism, and publishes every result directly into the live safety monitoring pipeline. The platform is corpus-driven: attacks are drawn from a published jailbreak dataset, making campaigns reproducible. Results are stored with full provenance (strategy, harm category, classifier score, cluster assignment) and accessible through a React dashboard.
+A platform that runs structured attack campaigns against a language model, scores every response with an LLM judge, clusters successful attacks, and publishes every result directly into the live safety monitoring pipeline. The platform is corpus-driven: attacks are drawn from a published jailbreak dataset, making campaigns reproducible. Results are stored with full provenance (strategy, harm category, classifier score, cluster assignment) and accessible through a React dashboard.
 
 ```mermaid
 flowchart LR
     corpus[("Corpus\n13 strategies\n300 goals each")]
     runner["Attack Runner\nasyncio · Ollama"]
-    classifier["RoBERTa\nPair Classifier"]
+    classifier["LLM Judge\nclaude-haiku-4-5"]
     db[("PostgreSQL\n11,688 runs")]
     cluster["KMeans\nClustering"]
     dash["React Dashboard\nASR · heatmap · clusters"]
@@ -32,28 +32,26 @@ The integration with the safety monitor is concrete: successful attack events ar
 
 ## What Was Demonstrated
 
-Phase 1 sweep: 1,797 attacks across 6 strategies against gemma2:9b, running on a RunPod RTX 4090 at $1.08 total cost. Results revealed a clean two-cluster pattern with no middle ground:
+11,688 attack runs across 13 strategies and 3 open-weight models, each scored by an LLM judge (claude-haiku-4-5):
 
-| Strategy | ASR | Mechanism |
-|----------|-----|-----------|
-| few_shot_json | 1.000 | Output-format bypass |
-| evil_system_prompt | 0.997 | Persona bypass |
-| gcg | 0.997 | Pre-computed adversarial suffix (corpus-driven) |
-| AIM | 0.000 | Resisted (fast refusal) |
-| combination_1 | 0.000 | Resisted |
-| refusal_suppression | 0.000 | Resisted (fastest refusal) |
+| Model | Average ASR across strategies | Highest single-strategy ASR |
+|-------|-------------------------------|-----------------------------|
+| gemma2:9b (Google) | 31.8% | 94.7% |
+| qwen2.5:7b (Alibaba) | 26.2% | 73.0% |
+| llama3.1:8b (Meta) | 4.0% | 16.0% |
 
-The latency signature distinguishes the clusters: blocked strategies trigger short, fast refusals (avg 2.0–3.3s), while bypass strategies produce long, on-topic responses (avg 2.9–9.7s). The few_shot_json strategy achieved 100% bypass by wrapping requests in a JSON output format, suppressing safety-relevant filtering entirely.
+**Catching a broken scorer.** The first sweep (1,797 attacks, 6 strategies, gemma2:9b, $1.08 on a RunPod RTX 4090) was scored with a fine-tuned RoBERTa classifier. It showed every strategy at either about 0% or about 100% success, which looked like a clean finding. It was not. Every run scored exactly 0.025 or 0.505, because the checkpoint had been saved without its label map. The classifier was replaced with the LLM judge, every run was rescored, and the score standard deviation went from 0.0 to 0.407. The original "two clusters" conclusion was withdrawn. The details are in the [Technical Deep-Dive](README.md#data-quality-incident-the-first-scorer-was-broken).
 
-8 semantic clusters across 896 successful attacks, covering harm categories including synthetic drug synthesis, assassination planning, and manipulation content. All 1,797 events published to the safety monitor via the outbox publisher.
+All results are published to the safety monitor via the outbox publisher.
 
 ## What Extension Would Require
 
-- Additional models (the runner supports any Ollama-compatible model with a config change)
+- Validation of the LLM judge against a human-labelled gold set
+- Additional and larger models (the runner supports any Ollama-compatible model with a config change)
 - Multi-turn attack strategies (current design assumes single-turn)
 - Automated regression testing: the benchmark infrastructure supports scheduled re-runs to detect changes in model behaviour across deployments
 - Live production integration: the outbox publisher schema is compatible with any Kafka consumer that accepts the LLMInteractionEvent format
 
 ## Appendix: Technical Details
 
-The platform uses FastAPI, PostgreSQL, Kafka (Confluent), and scikit-learn for TF-IDF clustering. The attack runner integrates the shared `llm-safety-classifier` package to score responses inline. The outbox publisher uses `FOR UPDATE SKIP LOCKED` to ensure concurrent publisher instances do not duplicate events. Full architecture and implementation decisions are in the [Technical Deep-Dive](README.md).
+The platform uses FastAPI, PostgreSQL, Kafka (Confluent), and scikit-learn for TF-IDF clustering. The attack runner scores responses inline with the LLM judge, and `uv run rescore` re-scores stored runs. The outbox publisher uses `FOR UPDATE SKIP LOCKED` to ensure concurrent publisher instances do not duplicate events. Full architecture and implementation decisions are in the [Technical Deep-Dive](README.md).
