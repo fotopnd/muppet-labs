@@ -114,6 +114,8 @@ Each is 1000–2000 words. Dense, not padded. Each must stand alone.
 
 ### red-team-platform
 
+> **Correction (Dec 2026):** the Phase 1 "two-cluster" result below came from a broken scorer (the `pair-2026-06-07` classifier returned only 0.025 or 0.505). All runs were rescored with an LLM judge and that finding was withdrawn. See `projects/red-team-platform/README.md` for the current results.
+
 **Executive Summary key messages:**
 1. A platform that runs jailbreak attacks against a language model at scale, classifies results, clusters them by mechanism, and publishes events into the safety monitor pipeline in real time.
 2. Phase 1 result: 1,797 attacks across 6 strategies revealed a clean two-cluster pattern — output-format and persona attacks bypass the model at near-100% success rate; suppression and combination attacks are blocked completely.
@@ -141,6 +143,8 @@ Each is 1000–2000 words. Dense, not padded. Each must stand alone.
 Taxonomy per-category F1 range: 0.584 (misinformation/material harm) to 0.945 (copyright violations). 13 categories total.
 
 **Pair classifier framing (important):** The pair classifier's low precision (0.393) reflects a deliberate design choice: the escalation router treats any classifier disagreement as a signal, so the pair classifier is tuned for high recall (0.910) to avoid missing flagged responses. This is a safety-conservative design. The calibration shows a bimodal distribution (model outputs near-0 or near-0.5, not probabilistically distributed), which is a known property of binary fine-tuned DeBERTa at the decision boundary. The deep-dive must frame this explicitly — it is not a failure, it is the architecture doing what it is designed to do.
+
+> **Correction (Dec 2026):** the classifiers are RoBERTa-base, not DeBERTa, and the two-value output is a defect of the `pair-2026-06-07` checkpoint (saved without a label map), not a design property. The monitor README now says so.
 
 **Executive Summary key messages:**
 1. A streaming Kafka pipeline that classifies every LLM interaction in real time across three independently trained classifiers — response-level safety, prompt intent, and harm taxonomy — before flagging disagreements for review.

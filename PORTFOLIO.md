@@ -64,7 +64,7 @@ Each project maps to a specific signal from the Anthropic Safeguards Infrastruct
 | red-team-platform | Detecting and measuring unwanted model behaviors |
 | error-hide-seek | Metrics and measurement systems, human+AI review tooling |
 
-Across all three projects: Python (FastAPI, SQLAlchemy, asyncio, uv), TypeScript (React, Vite, TanStack Query), Kafka (Confluent), PostgreSQL, fine-tuned transformer classifiers (DeBERTa-v3-base, RoBERTa-base), experimental design with real data.
+Across all three projects: Python (FastAPI, SQLAlchemy, asyncio, uv), TypeScript (React, Vite, TanStack Query), Kafka (Confluent), PostgreSQL, fine-tuned transformer classifiers (RoBERTa-base), experimental design with real data.
 
 ---
 
